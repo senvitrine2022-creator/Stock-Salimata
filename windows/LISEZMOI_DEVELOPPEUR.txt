@@ -1,0 +1,46 @@
+STOCKSALIMATA 1.4 - NOTES POUR LE DÉVELOPPEUR (Ya2 Prod)
+=========================================================
+
+ORGANISATION DU CODE
+  salimata_stock.py   point d'entrée (journal, DPI, migration, ouverture de la fenêtre)
+  config.py           VERSION, dossiers, journal d'erreurs, migration de l'ancienne base
+  stock_db.py         données SQLite, synchronisation (fusion), PDF, ticket, rapport Excel
+  cloud.py            connexion Google et Google Drive (espace caché appDataFolder)
+  licence.py          essai 7 jours + clé d'activation liée à l'ordinateur
+  securite.py         code PIN du gérant, vérification des mises à jour (GitHub Releases)
+  ui/                 interface : un module par onglet (produits, facture, historique,
+                      clients, achats=fournisseurs, rapports, parametres, sync=Google, app)
+  tests/              tests automatiques (pytest) ; tkstub.py simule tkinter
+  outils/generateur_cle.py   générateur de clés (NE PAS DISTRIBUER)
+
+FICHIERS SECRETS (ne JAMAIS les publier sur GitHub, ils sont dans .gitignore)
+  google_config.json  {"client_id": "...", "client_secret": "..."}  (client OAuth « Web »)
+  licence_secret.py   SECRET = "..."   (sert à fabriquer et vérifier les clés d'activation)
+  Conservez-les précieusement : si licence_secret.py est perdu ou changé, toutes les clés
+  déjà données deviennent invalides.
+
+COMPILATION AUTOMATIQUE SUR GITHUB (une seule fois : les secrets)
+  1. Dépôt Stock-Salimata > Settings > Secrets and variables > Actions > New repository secret
+       GOOGLE_CONFIG_JSON = tout le contenu de google_config.json
+       LICENCE_SECRET     = la valeur entre guillemets dans licence_secret.py
+  2. Le code Windows va dans le dossier windows/ du dépôt, le fichier
+     windows-build.yml dans .github/workflows/
+  3. Chaque modification du dossier windows/ lance tests + compilation (onglet Actions,
+     l'installateur est dans « Artifacts »).
+  4. Pour publier une version : changer VERSION dans config.py, puis créer une Release
+     avec l'étiquette v1.4.0 (même numéro). GitHub compile et joint l'installateur ;
+     les logiciels déjà installés proposent alors la mise à jour.
+
+COMPILATION SUR VOTRE PC
+  Mettre google_config.json et licence_secret.py dans le dossier, double-cliquer
+  build_exe.bat (Inno Setup 6 facultatif pour l'installateur).
+
+ACTIVER UN CLIENT
+  Le client vous envoie son CODE MACHINE (fenêtre d'activation ou Paramètres > À propos).
+  python outils\generateur_cle.py ABCD-1234-EF56   -> donne la clé à lui envoyer.
+  Un client qui passe de la 1.3 à la 1.4 a 7 jours d'essai à partir de la mise à jour.
+
+CODE PIN OUBLIÉ
+  Le PIN est propre à l'ordinateur. Pour l'effacer : fermer le logiciel, puis avec
+  « DB Browser for SQLite » ouvrir %LOCALAPPDATA%\StockSalimata\stock.db et vider la
+  valeur pin_hash de la table settings.

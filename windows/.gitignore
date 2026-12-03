@@ -1,0 +1,12 @@
+# Fichiers secrets : JAMAIS sur GitHub (ils sont créés pendant la compilation à partir des secrets du dépôt)
+google_config.json
+licence_secret.py
+licence.json
+# Compilation
+build/
+dist/
+Output/
+*.spec
+__pycache__/
+.pytest_cache/
+icon.ico
