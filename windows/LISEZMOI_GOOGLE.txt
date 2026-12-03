@@ -1,0 +1,74 @@
+STOCK SALIMATA - COMPTE GOOGLE (FACULTATIF)  -  version 1.3 (Windows + mobile)
+=================================================================
+
+A QUOI ÇA SERT
+- Sauvegarder les données de la boutique sur le Google Drive de l'utilisateur.
+- Utiliser le MÊME compte Google sur plusieurs appareils (PC boutique, téléphone Android, autre PC...) : les données sont fusionnées.
+- Le logiciel fonctionne TOUJOURS sans Internet et sans compte Google. Internet n'est utile que pour se connecter
+  et synchroniser (la synchronisation reprend automatiquement dès qu'il y a du réseau).
+
+CE QUI EST ENVOYÉ À GOOGLE
+- Un seul fichier compressé (produits, mouvements, factures, avoirs, réglages, logo) dans l'espace caché
+  « données d'application » de Google Drive. Il n'apparaît pas dans « Mon Drive » et seul ce logiciel y a accès
+  (autorisation Google « drive.appdata », sans accès aux autres fichiers de l'utilisateur).
+- Le logiciel ne reçoit que l'adresse e-mail du compte (affichée dans le titre de la fenêtre).
+- Les fichiers PDF des factures ne sont pas envoyés : ils se régénèrent à la demande depuis les données.
+
+POUR LE DÉVELOPPEUR (Ya2 Prod) : À FAIRE UNE SEULE FOIS
+Google exige que le logiciel ait ses propres identifiants. Ils sont gratuits.
+
+1. Aller sur https://console.cloud.google.com et créer un projet (ex. « StockSalimata »).
+2. Menu « API et services » > « Bibliothèque » > chercher « Google Drive API » > ACTIVER.
+3. « API et services » > « Écran de consentement OAuth » (ou « Google Auth Platform ») :
+   - Type d'utilisateur : EXTERNE.
+   - Nom de l'application : Stock Salimata ; e-mail d'assistance : ya2prod1993@gmail.com.
+   - Champs d'application (scopes) : ajouter  openid,  email  et
+     https://www.googleapis.com/auth/drive.appdata   (ce dernier est un scope non sensible : pas de vérification
+     lourde par Google).
+   - IMPORTANT : cliquer « PUBLIER L'APPLICATION » (état « En production »).
+     Si on laisse l'état « Test », Google coupe la connexion au bout de 7 jours et ne permet que 100 testeurs.
+4. « Identifiants » > « Créer des identifiants » > « ID client OAuth » > type « APPLICATION WEB » (et non « Application de bureau »).
+   UN SEUL identifiant sert au logiciel Windows ET à l'application mobile (PWA/APK), afin qu'ils partagent le même
+   espace Drive caché. Renseigner :
+   - « Origines JavaScript autorisées » : l'adresse HTTPS du site de la PWA (ex. https://stock-salimata.netlify.app),
+     sans « / » à la fin (voir GUIDE_PWA_APK.txt) ;
+   - « URI de redirection autorisés » (pour le logiciel Windows), ces 5 adresses exactement :
+         http://127.0.0.1:53682/
+         http://127.0.0.1:53683/
+         http://127.0.0.1:53684/
+         http://127.0.0.1:53685/
+         http://127.0.0.1:53686/
+   Copier l'ID client et le code secret.
+5. Les placer, AU CHOIX :
+   a) Windows (version 1.4) : le code secret n'est plus écrit dans cloud.py (le dépôt GitHub est public) mais
+      dans un fichier google_config.json (ajouté automatiquement par la compilation GitHub, ou placé à côté de StockSalimata.exe) :
+          {"client_id": "xxxxxxxx.apps.googleusercontent.com", "client_secret": "xxxxxxxx"}
+   b) Mobile : dans config.js de la PWA, uniquement l'ID client (le code secret ne sert pas sur mobile) :
+          GOOGLE_CLIENT_ID: "xxxxxxxx.apps.googleusercontent.com"
+   (Le « secret » d'une application distribuée n'est pas réellement confidentiel : c'est normal selon Google.)
+6. Construire l'exe comme d'habitude avec build_exe.bat (aucune bibliothèque supplémentaire à installer).
+
+Tant que les identifiants ne sont pas renseignés, le bouton « SE CONNECTER AVEC GOOGLE » affiche un message
+clair et le logiciel reste pleinement utilisable hors connexion.
+
+POUR L'UTILISATEUR (Salimata)
+- Paramètres > « Compte Google (facultatif) » > SE CONNECTER AVEC GOOGLE.
+- Le navigateur s'ouvre : choisir le compte, accepter l'accès, puis revenir au logiciel.
+- Sur un 2e appareil : installer le logiciel, se connecter avec LE MÊME compte : les données arrivent.
+- SYNCHRONISER MAINTENANT : à volonté. Automatique : au démarrage, toutes les 5 minutes et à la fermeture.
+- RESTAURER DEPUIS GOOGLE : remplace les données de l'appareil par la sauvegarde Google (une copie locale est faite avant).
+- SE DÉCONNECTER : arrête la synchronisation sur cet appareil (les données restent sur l'appareil et sur Drive).
+
+RÈGLES DE FUSION (à connaître)
+- Produits et réglages : la dernière modification gagne.
+- Mouvements, factures, avoirs, encaissements : tout est conservé et additionné (rien ne se perd).
+  Deux encaissements faits sur deux appareils sur la même facture s'additionnent.
+- Le stock est recalculé à partir de tous les mouvements des appareils.
+- Si deux appareils créent hors connexion le même numéro de facture (ex. FAC-0003), la plus ancienne garde son
+  numéro, l'autre devient FAC-0003-B (un message l'indique). Même règle pour les avoirs.
+- Une facture annulée sur deux appareils ne produit qu'un seul avoir.
+- Éviter de créer le MÊME code produit sur deux appareils avant la première synchronisation (le stock initial
+  serait compté deux fois) : synchroniser d'abord, puis créer.
+- « EFFACER TOUTES LES DONNÉES » sur un appareil efface aussi les autres appareils à leur prochaine synchronisation
+  (ils demandent confirmation et font une sauvegarde locale avant).
+- Fichier de connexion local : %LOCALAPPDATA%\StockSalimata\cloud.json contient la connexion (ne pas le partager).
