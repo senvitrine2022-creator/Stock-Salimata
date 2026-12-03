@@ -1,0 +1,87 @@
+# Compilation automatique de StockSalimata pour Windows.
+# - à chaque modification du dossier windows/ : tests + exe + installateur (téléchargeables dans « Actions »)
+# - à chaque étiquette v* (ex. v1.4.0) : en plus, publication d'une « Release » (utilisée par la vérification des mises à jour)
+# Secrets à créer (Settings > Secrets and variables > Actions) :
+#   GOOGLE_CONFIG_JSON : contenu complet de google_config.json  {"client_id": "...", "client_secret": "..."}
+#   LICENCE_SECRET     : la valeur SECRET de licence_secret.py
+name: Windows build
+
+on:
+  push:
+    tags: ["v*"]
+    paths: ["windows/**", ".github/workflows/windows-build.yml"]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Dépendances
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Tests
+        run: python -m pytest -q tests
+
+      - name: Fichiers secrets (jamais dans le dépôt)
+        env:
+          GOOGLE_CONFIG_JSON: ${{ secrets.GOOGLE_CONFIG_JSON }}
+          LICENCE_SECRET: ${{ secrets.LICENCE_SECRET }}
+        run: |
+          if (-not $env:GOOGLE_CONFIG_JSON) { Write-Error "Secret GOOGLE_CONFIG_JSON manquant"; exit 1 }
+          if (-not $env:LICENCE_SECRET) { Write-Error "Secret LICENCE_SECRET manquant"; exit 1 }
+          Set-Content -Path google_config.json -Value $env:GOOGLE_CONFIG_JSON -Encoding utf8NoBOM
+          Set-Content -Path licence_secret.py -Value ('SECRET = "' + $env:LICENCE_SECRET.Trim() + '"') -Encoding utf8NoBOM
+          python -c "import json,cloud; c=json.load(open('google_config.json',encoding='utf-8')); assert c['client_id'] and c['client_secret']; import licence; assert licence.SECRET; print('Secrets OK')"
+
+      - name: Version
+        id: v
+        run: |
+          $v = python -c "import config;print(config.VERSION)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+          if ($env:GITHUB_REF -like "refs/tags/v*" -and $env:GITHUB_REF_NAME -ne "v$v") {
+            Write-Error "L'étiquette $env:GITHUB_REF_NAME ne correspond pas à config.VERSION ($v)"; exit 1
+          }
+
+      - name: Icône (à partir de l'icône de l'application mobile)
+        run: python -c "from PIL import Image; Image.open('../icon-512.png').convert('RGBA').save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+
+      - name: PyInstaller
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name StockSalimata --icon icon.ico --add-data "icon.ico;." --add-data "google_config.json;." salimata_stock.py
+
+      - name: Installateur (Inno Setup)
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc "/DMyAppVersion=${{ steps.v.outputs.version }}" installer.iss
+          Compress-Archive -Path dist\StockSalimata\* -DestinationPath "Output\StockSalimata_${{ steps.v.outputs.version }}_portable.zip"
+
+      - name: Nettoyage des secrets
+        if: always()
+        run: Remove-Item -ErrorAction SilentlyContinue google_config.json, licence_secret.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StockSalimata-${{ steps.v.outputs.version }}
+          path: windows/Output/*
+
+      - name: Publication (Release)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: StockSalimata ${{ steps.v.outputs.version }}
+          body_path: windows/NOTES_VERSION.md
+          files: windows/Output/*
