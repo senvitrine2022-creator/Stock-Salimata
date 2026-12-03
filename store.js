@@ -45,16 +45,23 @@
     return { discount, net, vat, total: net + vat };
   }
 
+  // champs ajoutés par des versions plus récentes (ex. Windows 1.4 : unit, barcode, pay_mode, supplier…) : conservés tels quels
+  function extra(o) {
+    const out = {};
+    for (const k in o || {}) if (o[k] !== undefined && o[k] !== null) out[k] = o[k];
+    return out;
+  }
+
   function emptyData() {
     const settings = {};
     for (const k in DEFAULTS) settings[k] = { value: DEFAULTS[k], updated_at: EPOCH0 };
-    return { products: [], movements: [], invoices: [], credit_notes: [], payments: [], deleted: [], settings };
+    return { products: [], movements: [], invoices: [], credit_notes: [], payments: [], supplier_payments: [], deleted: [], settings };
   }
 
   class Store {
     constructor(data, onChange) {
       this.d = data || emptyData();
-      for (const k of ["products", "movements", "invoices", "credit_notes", "payments", "deleted"]) if (!this.d[k]) this.d[k] = [];
+      for (const k of ["products", "movements", "invoices", "credit_notes", "payments", "supplier_payments", "deleted"]) if (!this.d[k]) this.d[k] = [];
       if (!this.d.settings) this.d.settings = {};
       for (const k in DEFAULTS) if (!this.d.settings[k]) this.d.settings[k] = { value: DEFAULTS[k], updated_at: EPOCH0 };
       this.onChange = onChange || (() => {});
@@ -220,7 +227,7 @@
     }
 
     // ---- effacement / synchronisation
-    _wipe() { for (const k of ["products", "movements", "invoices", "credit_notes", "payments", "deleted"]) this.d[k] = []; }
+    _wipe() { for (const k of ["products", "movements", "invoices", "credit_notes", "payments", "supplier_payments", "deleted"]) this.d[k] = []; }
     reset() {
       const epoch = Math.trunc(num(this.setting("epoch"))) + 1, t = now();
       this._wipe();
@@ -233,13 +240,13 @@
       return clone({
         format: SNAP_FORMAT, version: 3, exported_at: now(), device: this.deviceId(), epoch: Math.trunc(num(this.setting("epoch"))),
         products: this.d.products, movements: this.d.movements, invoices: this.d.invoices, credit_notes: this.d.credit_notes,
-        payments: this.d.payments, deleted: this.d.deleted, settings,
+        payments: this.d.payments, supplier_payments: this.d.supplier_payments || [], deleted: this.d.deleted, settings,
       });
     }
     willReplace(snap) { return Math.trunc(snap.epoch || 0) > Math.trunc(num(this.setting("epoch"))); }
     mergeSnapshot(snap, replace = false) {
       if (!snap || snap.format !== SNAP_FORMAT) throw new StockError("Le fichier de synchronisation n'est pas valide.");
-      const stats = { products: 0, movements: 0, invoices: 0, payments: 0, credit_notes: 0, renamed: [], replaced: false, skipped: false };
+      const stats = { products: 0, movements: 0, invoices: 0, payments: 0, credit_notes: 0, supplier_payments: 0, renamed: [], replaced: false, skipped: false };
       const localEpoch = Math.trunc(num(this.setting("epoch"))), remoteEpoch = Math.trunc(snap.epoch || 0);
       if (remoteEpoch < localEpoch && !replace) { stats.skipped = true; return stats; }
       const backup = clone(this.d);
@@ -273,12 +280,12 @@
         if (!cur) {
           const td = tomb.get(p.code);
           if (td && td > up && !remoteUsed.has(p.code)) continue;
-          const np = { code: p.code, name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: up };
+          const np = Object.assign({}, p, { code: p.code, name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: up });
           D.products.push(np); localP.set(p.code, np);
           D.deleted = D.deleted.filter((x) => !(x.kind === "product" && x.key === p.code));
           st.products++;
         } else if (up > (cur.updated_at || EPOCH0)) {
-          Object.assign(cur, { name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: up });
+          Object.assign(cur, extra(p), { name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: up });
           st.products++;
         }
       }
@@ -302,12 +309,12 @@
             }
           }
           numbers.add(number);
-          const ni = {
+          const ni = Object.assign(extra(inv), {
             number, date: inv.date, client: inv.client || "", phone: inv.phone || "", subtotal: inv.subtotal, discount: inv.discount, paid: inv.paid,
             discount_pct: inv.discount_pct || 0, vat_rate: inv.vat_rate || 0, vat: inv.vat || 0, status: inv.status || VALIDEE,
             credit_number: inv.credit_number || null, cancelled_date: inv.cancelled_date || null, uid: inv.uid, updated_at: inv.updated_at || EPOCH0,
             lines: (inv.lines || []).map((l) => ({ code: l.code, name: l.name, qty: l.qty, price: l.price })),
-          };
+          });
           D.invoices.push(ni); localInv.set(ni.uid, ni); st.invoices++;
         } else if (inv.status === ANNULEE && (cur.status || VALIDEE) !== ANNULEE) {
           Object.assign(cur, { status: ANNULEE, credit_number: inv.credit_number || null, cancelled_date: inv.cancelled_date || null, updated_at: inv.updated_at || now() });
@@ -348,10 +355,10 @@
         else if (m.ref_uid && renamedCn[m.ref_uid]) ref = renamedCn[m.ref_uid];
         if (!D.products.some((p) => p.code === m.code)) {
           const p = remoteP.get(m.code) || { name: m.code };
-          D.products.push({ code: m.code, name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: p.updated_at || EPOCH0 });
+          D.products.push(Object.assign(extra(p), { code: m.code, name: p.name, category: p.category || "", buy: p.buy || 0, sell: p.sell || 0, threshold: p.threshold === undefined ? null : p.threshold, updated_at: p.updated_at || EPOCH0 }));
           D.deleted = D.deleted.filter((x) => !(x.kind === "product" && x.key === m.code));
         }
-        D.movements.push({ uid: m.uid, ref_uid: m.ref_uid || null, date: m.date, type: m.type, code: m.code, qty: m.qty, price: m.price, ref, note: m.note || "", updated_at: m.updated_at || EPOCH0 });
+        D.movements.push(Object.assign(extra(m), { uid: m.uid, ref_uid: m.ref_uid || null, date: m.date, type: m.type, code: m.code, qty: m.qty, price: m.price, ref, note: m.note || "", updated_at: m.updated_at || EPOCH0 }));
         localM.add(m.uid); st.movements++;
       }
       // --- paiements
@@ -360,8 +367,15 @@
         if (localPay.has(pay.uid)) continue;
         const inv = D.invoices.find((i) => i.uid === pay.invoice_uid);
         if (!inv) continue;
-        D.payments.push({ uid: pay.uid, invoice_uid: pay.invoice_uid, number: inv.number, amount: pay.amount, date: pay.date, updated_at: pay.updated_at || EPOCH0 });
+        D.payments.push(Object.assign(extra(pay), { uid: pay.uid, invoice_uid: pay.invoice_uid, number: inv.number, amount: pay.amount, date: pay.date, updated_at: pay.updated_at || EPOCH0 }));
         localPay.add(pay.uid); st.payments++;
+      }
+      // --- règlements fournisseurs (logiciel Windows 1.4) : conservés et renvoyés tels quels
+      D.supplier_payments = D.supplier_payments || [];
+      const localSp = new Set(D.supplier_payments.map((x) => x.uid));
+      for (const sp of snap.supplier_payments || []) {
+        if (!sp.uid || localSp.has(sp.uid)) continue;
+        D.supplier_payments.push(clone(sp)); localSp.add(sp.uid); st.supplier_payments++;
       }
       // --- facture annulée deux fois : on garde le premier avoir
       const byInv = {};
