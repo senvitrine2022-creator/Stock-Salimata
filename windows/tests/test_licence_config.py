@@ -11,6 +11,14 @@ import config  # noqa: E402
 import licence  # noqa: E402
 import securite  # noqa: E402
 from stock_db import Db  # noqa: E402
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def sans_registre(monkeypatch):
+    """Les tests ne lisent ni n'écrivent jamais le vrai registre Windows."""
+    monkeypatch.setattr(licence, "_reg_get", lambda: None)
+    monkeypatch.setattr(licence, "_reg_set", lambda v: None)
 
 
 def test_cle_et_essai(tmp_path, monkeypatch):
