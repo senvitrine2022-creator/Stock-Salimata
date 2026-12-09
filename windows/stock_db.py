@@ -3,6 +3,7 @@
 Chaque ligne créée porte un identifiant unique (uid) et une date de modification : c'est ce qui permet de
 fusionner sans perte les données de plusieurs appareils (synchronisation facultative via le compte Google)."""
 import base64
+import gzip
 import hashlib
 import io
 import json
@@ -27,7 +28,8 @@ OLD_LOGO = DOCS_DIR / "logo.png"   # ancien emplacement du logo (migré dans la 
 MODES = ["Espèces", "Wave", "Orange Money", "Free Money", "Carte bancaire", "Chèque", "Virement", "Autre"]
 CREDIT = "Crédit"
 EPOCH0 = "1970-01-01T00:00:00.000000Z"
-LOCAL_ONLY = {"device_id", "pin_hash", "licence_key", "last_update_check", "ticket_width", "ticket_print", "after_invoice"}  # jamais synchronisés
+LOCAL_ONLY = {"device_id", "pin_hash", "licence_key", "last_update_check", "ticket_width", "ticket_print", "after_invoice",
+              "trial_start", "last_seen", "pin_fails", "pin_lock_until"}  # jamais synchronisés
 COUNTERS = {"next_number": "prefix", "next_credit": "credit_prefix"}
 
 
@@ -104,7 +106,11 @@ CREATE TABLE IF NOT EXISTS deleted(
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS supplier_payments(
   uid TEXT PRIMARY KEY, supplier TEXT, amount REAL, date TEXT, mode TEXT DEFAULT '', note TEXT DEFAULT '', updated_at TEXT);
+CREATE TABLE IF NOT EXISTS audit(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, device TEXT, action TEXT, detail TEXT DEFAULT '', prev TEXT, hash TEXT);
 """
+AUDIT_GENESIS = "0" * 64
+BACKUP_MAGIC = b"SSBK1"   # sauvegarde chiffrée : MAGIC + sel(16) + nonce(12) + AES-256-GCM(gzip(base SQLite))
 MIGRATIONS = [("invoices", "discount_pct", "REAL DEFAULT 0"), ("invoices", "vat_rate", "REAL DEFAULT 0"),
               ("invoices", "vat", "REAL DEFAULT 0"), ("invoices", "status", f"TEXT DEFAULT '{VALIDEE}'"),
               ("invoices", "credit_number", "TEXT"), ("invoices", "cancelled_date", "TEXT"),
@@ -129,12 +135,38 @@ INV_SQL = """SELECT i.*, COALESCE((SELECT SUM(p.amount) FROM payments p WHERE p.
              FROM invoices i"""
 
 
+class _Cx(sqlite3.Connection):
+    """Connexion qui met à jour le témoin du journal d'audit seulement quand la transaction est validée."""
+    on_commit = None
+
+    def commit(self):
+        super().commit()
+        if self.on_commit:
+            self.on_commit()
+
+    def rollback(self):
+        super().rollback()
+        self.pending_anchor = None
+
+
 class Db:
     def __init__(self, path=None):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.path = Path(path) if path else config.DB_FILE
-        self.cx = sqlite3.connect(self.path, timeout=30)
+        self.cx = sqlite3.connect(self.path, timeout=30, factory=_Cx)
         self.cx.row_factory = sqlite3.Row
+        self.cx.pending_anchor = None
+        self.cx.on_commit = self._flush_anchor
+        self._prepare()
+        self.device_id()
+        if not self.setting("logo_b64") and OLD_LOGO.exists():  # migration de l'ancien logo (fichier)
+            try:
+                self.set_setting("logo_b64", base64.b64encode(OLD_LOGO.read_bytes()).decode())
+            except OSError:
+                pass
+
+    def _prepare(self):
+        """Crée les tables manquantes et applique les migrations (aussi après la restauration d'une sauvegarde)."""
         self.cx.executescript(SCHEMA)
         for table, col, decl in MIGRATIONS:
             cols = [r["name"] for r in self.cx.execute(f"PRAGMA table_info({table})")]
@@ -146,11 +178,6 @@ class Db:
         for idx, tbl in (("idx_mov_uid", "movements"), ("idx_inv_uid", "invoices"), ("idx_cn_uid", "credit_notes")):
             self.cx.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS {idx} ON {tbl}(uid)")
         self.cx.commit()
-        if not self.setting("logo_b64") and OLD_LOGO.exists():  # migration de l'ancien logo (fichier)
-            try:
-                self.set_setting("logo_b64", base64.b64encode(OLD_LOGO.read_bytes()).decode())
-            except OSError:
-                pass
 
     def _backfill(self):
         """Donne un identifiant et une date de modification aux lignes créées avant la synchronisation."""
@@ -183,6 +210,63 @@ class Db:
             d = new_uid()
             self.set_setting("device_id", d)
         return d
+
+    # ---- journal d'audit (propre à cet appareil, jamais synchronisé ni effacé)
+    @property
+    def anchor_file(self):
+        return self.path.with_name(self.path.name + ".audit")
+
+    @staticmethod
+    def _audit_hash(prev, ts, device, action, detail):
+        return hashlib.sha256("\x1f".join((prev, ts, device, action, detail)).encode("utf-8")).hexdigest()
+
+    def audit(self, action, detail="", commit=True):
+        """Enregistre une action sensible. Chaque ligne contient l'empreinte de la précédente (chaîne) :
+        modifier ou supprimer une ligne casse la chaîne, ce que verify_audit() détecte."""
+        r = self.cx.execute("SELECT id, hash FROM audit ORDER BY id DESC LIMIT 1").fetchone()
+        prev = r["hash"] if r else AUDIT_GENESIS
+        ts = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        dev = self.device_id()[:8]
+        detail = str(detail or "")[:2000]
+        h = self._audit_hash(prev, ts, dev, action, detail)
+        cur = self.cx.execute("INSERT INTO audit(ts,device,action,detail,prev,hash) VALUES(?,?,?,?,?,?)", (ts, dev, action, detail, prev, h))
+        self.cx.pending_anchor = (cur.lastrowid, h)
+        if commit:
+            self.cx.commit()
+
+    def _flush_anchor(self):
+        p, self.cx.pending_anchor = self.cx.pending_anchor, None
+        if not p:
+            return
+        try:
+            tmp = self.anchor_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"n": p[0], "hash": p[1]}), encoding="utf-8")
+            os.replace(tmp, self.anchor_file)
+        except OSError:
+            pass
+
+    def audit_rows(self, limit=5000):
+        return [dict(r) for r in self.cx.execute("SELECT * FROM audit ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def verify_audit(self):
+        """(ok, message) : vérifie la chaîne d'empreintes et le témoin enregistré à côté de la base."""
+        prev, n, last = AUDIT_GENESIS, 0, None
+        for r in self.cx.execute("SELECT * FROM audit ORDER BY id"):
+            if r["prev"] != prev or self._audit_hash(prev, r["ts"], r["device"], r["action"], r["detail"]) != r["hash"]:
+                return False, f"Journal MODIFIÉ : la ligne n° {r['id']} ({r['ts']}, {r['action']}) a été retouchée ou une ligne avant elle a été supprimée."
+            prev, n, last = r["hash"], n + 1, r
+        try:
+            a = json.loads(self.anchor_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            a = None
+        if a and last is None:
+            return False, "Journal VIDÉ : le témoin indique des lignes, mais le journal est vide."
+        if a and last is not None:
+            if a.get("n", 0) > last["id"]:
+                return False, f"Journal TRONQUÉ : les dernières lignes (après la n° {last['id']}) ont été supprimées."
+            if a.get("n") == last["id"] and a.get("hash") != last["hash"]:
+                return False, "Journal MODIFIÉ : la dernière ligne ne correspond pas au témoin."
+        return True, f"Journal intact : {n} ligne(s) vérifiée(s)."
 
     # ---- logo (stocké dans la base : synchronisé avec le compte Google)
     def logo(self):
@@ -293,15 +377,22 @@ class Db:
             cur["buy_factor"] if buy_factor is None else buy_factor, cur["barcode"] if barcode is None else barcode)
         self.cx.execute("""UPDATE products SET name=?,category=?,buy=?,sell=?,threshold=?,updated_at=?,unit=?,buy_unit=?,buy_factor=?,barcode=?
                            WHERE code=?""", (name, category, buy, sell, threshold, now(), unit, buy_unit, buy_factor, barcode, code))
+        diff = [f"{lab} : {a} → {b}" for lab, a, b in (("Désignation", cur["name"], name), ("Prix d'achat", fmt(cur["buy"]), fmt(buy)),
+                                                         ("Prix de vente", fmt(cur["sell"]), fmt(sell)), ("Seuil", cur["threshold"], threshold))
+                if str(a) != str(b)]
+        if diff:
+            self.audit("Produit modifié", f"{code} — " + " ; ".join(diff), commit=False)
         self.cx.commit()
 
     def delete_product(self, code):
         n = self.cx.execute("SELECT COUNT(*) FROM movements WHERE code=? AND ref<>'Stock initial'", (code,)).fetchone()[0]
         if n:
             raise StockError("Ce produit a des mouvements enregistrés : suppression impossible (historique conservé).")
+        nom = (self.product(code) or {}).get("name", "")
         self.cx.execute("DELETE FROM movements WHERE code=?", (code,))
         self.cx.execute("DELETE FROM products WHERE code=?", (code,))
         self.cx.execute("INSERT OR REPLACE INTO deleted(kind,key,deleted_at) VALUES('product',?,?)", (code, now()))
+        self.audit("Produit supprimé", f"{code} ({nom})", commit=False)
         self.cx.commit()
 
     # ---- mouvements
@@ -326,6 +417,8 @@ class Db:
         self.cx.execute("""INSERT INTO movements(uid,date,type,code,qty,price,ref,note,ref_uid,updated_at,supplier,paid,pay_mode)
                            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         (new_uid(), date or today(), typ, code, qty, price, ref, note, ref_uid, now(), supplier, paid, pay_mode or ""))
+        if typ == SORTIE and not ref and not ref_uid:
+            self.audit("Sortie manuelle de stock", f"{code} ({p['name']}) : {qty:g} × {fmt(price)}" + (f" — {note}" if note else ""), commit=False)
         if commit:
             self.cx.commit()
 
@@ -435,6 +528,7 @@ class Db:
         self.cx.execute("INSERT INTO payments(uid,invoice_uid,number,amount,date,updated_at,mode) VALUES(?,?,?,?,?,?,?)",
                         (new_uid(), h["uid"], number, amount, date or today(), now(), mode or ""))
         self.cx.execute("UPDATE invoices SET updated_at=? WHERE number=?", (now(), number))
+        self.audit("Encaissement", f"{number} : {fmt(amount)} ({mode or '-'})", commit=False)
         if commit:
             self.cx.commit()
 
@@ -535,6 +629,7 @@ class Db:
             raise StockError(f"Le montant dépasse la dette envers ce fournisseur ({fmt(s['rest'])}).")
         self.cx.execute("INSERT INTO supplier_payments(uid,supplier,amount,date,mode,note,updated_at) VALUES(?,?,?,?,?,?,?)",
                         (new_uid(), s["supplier"], amount, today(), mode or "", note or "", now()))
+        self.audit("Paiement fournisseur", f"{s['supplier']} : {fmt(amount)} ({mode or '-'})", commit=False)
         self.cx.commit()
 
     def supplier_history(self, supplier):
@@ -567,6 +662,7 @@ class Db:
                             (ANNULEE, cn, date, now(), number))
             self.cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('next_credit',?,?)",
                             (str(int(num(self.setting("next_credit"))) + 1), now()))
+            self.audit("Facture annulée", f"{number} ({fmt(h['total'])}) par l'avoir {cn}" + (f" — motif : {reason}" if reason else ""), commit=False)
             self.cx.commit()
         except Exception:
             self.cx.rollback()
@@ -652,19 +748,114 @@ class Db:
         }
 
     def backup(self, keep=30):
-        """Copie de la base dans Documents\\StockSalimata\\Sauvegardes (les 30 plus récentes sont gardées)."""
+        """Copie de la base dans Documents\\StockSalimata\\Sauvegardes (les 30 plus récentes sont gardées),
+        avec un fichier .sha256 qui permet de vérifier qu'elle n'a pas été abîmée ou modifiée avant une restauration."""
         folder = DOCS_DIR / "Sauvegardes"
         folder.mkdir(parents=True, exist_ok=True)
-        dest = folder / f"stock_{dt.datetime.now():%Y%m%d_%H%M%S}.db"
+        base = f"stock_{dt.datetime.now():%Y%m%d_%H%M%S}"
+        dest, i = folder / f"{base}.db", 1
+        while dest.exists():                       # deux sauvegardes dans la même seconde
+            i += 1
+            dest = folder / f"{base}_{i}.db"
         out = sqlite3.connect(dest)
         self.cx.backup(out)
         out.close()
+        Path(str(dest) + ".sha256").write_text(f"{file_sha256(dest)}  {dest.name}\n", encoding="utf-8")
         old = sorted(folder.glob("stock_*.db"))
         for f in old[:-keep] if keep else []:
+            for x in (f, Path(str(f) + ".sha256")):
+                try:
+                    x.unlink()
+                except OSError:
+                    pass
+        return str(dest)
+
+    @staticmethod
+    def check_backup(path):
+        """Vérifie une sauvegarde avant restauration. Renvoie (empreinte_ok: True/False/None, résumé).
+        None = pas de fichier .sha256 (ancienne sauvegarde). Lève StockError si le fichier est inutilisable."""
+        path = Path(path)
+        sidecar = Path(str(path) + ".sha256")
+        signed = None
+        if sidecar.exists():
             try:
-                f.unlink()
-            except OSError:
-                pass
+                signed = sidecar.read_text(encoding="utf-8").split()[0].lower() == file_sha256(path)
+            except (OSError, IndexError):
+                signed = False
+        try:
+            cx = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+            try:
+                if cx.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                    raise StockError("Cette sauvegarde est endommagée (contrôle d'intégrité SQLite échoué).")
+                n_p = cx.execute("SELECT COUNT(*) FROM products").fetchone()[0]
+                n_i = cx.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+            finally:
+                cx.close()
+        except sqlite3.DatabaseError:
+            raise StockError("Ce fichier n'est pas une sauvegarde StockSalimata valide.") from None
+        return signed, f"{n_p} produit(s), {n_i} facture(s)"
+
+    def restore_backup(self, path):
+        """Remplace les données par celles d'une sauvegarde (vérifiée). Une sauvegarde de l'état actuel est faite avant.
+        Le journal d'audit et les réglages propres à cet ordinateur (PIN, licence...) sont conservés."""
+        signed, resume = self.check_backup(path)
+        avant = self.backup()
+        keep_s = [tuple(r) for r in self.cx.execute("SELECT key,value,updated_at FROM settings") if r["key"] in LOCAL_ONLY]
+        keep_a = [tuple(r) for r in self.cx.execute("SELECT id,ts,device,action,detail,prev,hash FROM audit ORDER BY id")]
+        src = sqlite3.connect(f"file:{Path(path)}?mode=ro", uri=True)
+        try:
+            src.backup(self.cx)
+        finally:
+            src.close()
+        self._prepare()
+        cx = self.cx
+        cx.execute("DELETE FROM audit")
+        cx.executemany("INSERT INTO audit(id,ts,device,action,detail,prev,hash) VALUES(?,?,?,?,?,?,?)", keep_a)
+        for k in LOCAL_ONLY:
+            cx.execute("DELETE FROM settings WHERE key=?", (k,))
+        cx.executemany("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", keep_s)
+        # les autres appareils synchronisés doivent repartir de ces données
+        epoch = int(num(self.setting("epoch"))) + 1
+        cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('epoch',?,?)", (str(epoch), now()))
+        self.audit("Sauvegarde restaurée", f"{Path(path).name} ({resume}) ; empreinte "
+                   + {True: "vérifiée", False: "NON CONFORME", None: "absente"}[signed] + f" ; état précédent : {Path(avant).name}", commit=False)
+        cx.commit()
+        return resume
+
+    def export_encrypted(self, dest, password):
+        """Sauvegarde chiffrée par mot de passe (AES-256-GCM, clé dérivée par scrypt) : pour une clé USB ou un envoi."""
+        if len(password or "") < 6:
+            raise StockError("Le mot de passe doit contenir au moins 6 caractères.")
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        tmp = Path(str(dest) + ".tmp")
+        out = sqlite3.connect(tmp)
+        self.cx.backup(out)
+        out.close()
+        try:
+            data = gzip.compress(tmp.read_bytes(), mtime=0)
+        finally:
+            tmp.unlink()
+        salt, nonce = os.urandom(16), os.urandom(12)
+        ct = AESGCM(_kdf(password, salt)).encrypt(nonce, data, BACKUP_MAGIC)
+        Path(dest).write_bytes(BACKUP_MAGIC + salt + nonce + ct)
+        self.audit("Sauvegarde chiffrée exportée", Path(dest).name)
+        return str(dest)
+
+    @staticmethod
+    def decrypt_backup(src, password, dest):
+        """Déchiffre une sauvegarde .ssbk vers dest (fichier .db). Lève StockError si mot de passe faux ou fichier modifié."""
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        raw = Path(src).read_bytes()
+        if not raw.startswith(BACKUP_MAGIC) or len(raw) < 50:
+            raise StockError("Ce fichier n'est pas une sauvegarde chiffrée StockSalimata.")
+        n = len(BACKUP_MAGIC)
+        salt, nonce, ct = raw[n:n + 16], raw[n + 16:n + 28], raw[n + 28:]
+        try:
+            data = AESGCM(_kdf(password, salt)).decrypt(nonce, ct, BACKUP_MAGIC)
+        except InvalidTag:
+            raise StockError("Mot de passe incorrect, ou fichier modifié / abîmé.") from None
+        Path(dest).write_bytes(gzip.decompress(data))
         return str(dest)
 
     def _wipe(self):
@@ -678,6 +869,7 @@ class Db:
         t = now()
         for k, v in (("next_number", "1"), ("next_credit", "1"), ("epoch", str(epoch))):
             self.cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, v, t))
+        self.audit("Toutes les données effacées", f"Nouvelle époque {epoch}", commit=False)
         self.cx.commit()
 
     # ---- synchronisation (instantané + fusion)
@@ -728,6 +920,7 @@ class Db:
                 for k in COUNTERS:
                     self.cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, "1", now()))
                 stats["replaced"] = True
+                self.audit("Données remplacées", "Restauration depuis le compte Google" if replace else "Effacement fait sur un autre appareil", commit=False)
             self._merge(snap, stats)
             if remote_epoch > local_epoch:
                 self.cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES('epoch',?,?)", (str(remote_epoch), now()))
@@ -923,6 +1116,18 @@ class Db:
             cur = int(num(self.setting(k)))
             if mx + 1 > cur:
                 cx.execute("INSERT OR REPLACE INTO settings(key,value,updated_at) VALUES(?,?,?)", (k, str(mx + 1), now()))
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _kdf(password, salt):
+    return hashlib.scrypt(password.encode("utf-8"), salt=salt, n=2 ** 15, r=8, p=1, maxmem=64 * 1024 * 1024, dklen=32)
 
 
 def fmt(n):
