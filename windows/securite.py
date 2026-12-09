@@ -11,8 +11,23 @@ import config
 DUREE_DEVERROUILLAGE = 5 * 60   # secondes
 
 
+class PinBloque(Exception):
+    """Trop d'essais : le PIN est bloqué pendant `secondes`."""
+
+    def __init__(self, secondes):
+        self.secondes = int(secondes)
+        m, s = divmod(self.secondes, 60)
+        duree = f"{m} min {s:02d} s" if m else f"{s} s"
+        super().__init__(f"Trop de codes incorrects : réessayez dans {duree}.")
+
+
+ESSAIS_AVANT_BLOCAGE = 5
+BLOCAGES = (60, 5 * 60, 15 * 60, 60 * 60)   # 1 min, 5 min, 15 min, puis 1 h à chaque nouvelle série d'erreurs
+
+
 class Pin:
-    """Le PIN (4 à 8 chiffres) est stocké salé et haché dans les réglages LOCAUX (jamais synchronisés)."""
+    """Le PIN (4 à 8 chiffres) est stocké salé et haché dans les réglages LOCAUX (jamais synchronisés).
+    Après 5 erreurs, il est bloqué 1 min, puis 5 min, 15 min et 1 h (le compteur survit à un redémarrage)."""
 
     def __init__(self, db):
         self.db = db
@@ -23,28 +38,79 @@ class Pin:
 
     @staticmethod
     def _hash(pin, salt):
-        return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 100_000).hex()
+        return hashlib.pbkdf2_hmac("sha256", pin.encode(), salt.encode(), 200_000).hex()
 
     def set(self, pin):
         pin = str(pin).strip()
         if pin and (not pin.isdigit() or not 4 <= len(pin) <= 8):
             raise ValueError("Le code PIN doit contenir 4 à 8 chiffres.")
+        if pin and len(set(pin)) == 1 or pin in ("1234", "12345", "123456", "1234567", "12345678"):
+            raise ValueError("Ce code PIN est trop facile à deviner. Choisissez-en un autre.")
         if not pin:
             self.db.set_setting("pin_hash", "")
+            self._reset_fails()
             return
-        salt = secrets.token_hex(8)
-        self.db.set_setting("pin_hash", f"{salt}${self._hash(pin, salt)}")
+        salt = secrets.token_hex(16)
+        self.db.set_setting("pin_hash", f"pbkdf2-200k${salt}${self._hash(pin, salt)}")
+        self._reset_fails()
         self.unlock_for()
 
+    # ---- compteur d'erreurs
+    def _fails(self):
+        try:
+            return int(self.db.setting("pin_fails") or 0)
+        except ValueError:
+            return 0
+
+    def _reset_fails(self):
+        if self.db.setting("pin_fails") not in ("", "0"):
+            self.db.set_setting("pin_fails", "0")
+        if self.db.setting("pin_lock_until"):
+            self.db.set_setting("pin_lock_until", "")
+
+    def locked_for(self):
+        """Secondes de blocage restantes (0 = non bloqué). Un recul de l'horloge ne prolonge ni n'annule le blocage."""
+        try:
+            until = float(self.db.setting("pin_lock_until") or 0)
+        except ValueError:
+            until = 0
+        left = until - time.time()
+        if left <= 0:
+            return 0
+        n = self._fails() // ESSAIS_AVANT_BLOCAGE
+        return int(min(left, BLOCAGES[min(max(n, 1), len(BLOCAGES)) - 1]))
+
     def check(self, pin):
+        """Vrai si le code est bon. Lève PinBloque si trop d'erreurs."""
         v = self.db.setting("pin_hash")
         if not v:
             return True
-        salt, h = v.split("$", 1)
-        ok = secrets.compare_digest(self._hash(str(pin).strip(), salt), h)
+        left = self.locked_for()
+        if left:
+            raise PinBloque(left)
+        parts = v.split("$")
+        if len(parts) == 3:              # format v1.5 : pbkdf2-200k$sel$empreinte
+            _, salt, h = parts
+            calc = self._hash(str(pin).strip(), salt)
+        else:                            # format v1.4 : sel$empreinte (100 000 itérations)
+            salt, h = parts[0], parts[-1]
+            calc = hashlib.pbkdf2_hmac("sha256", str(pin).strip().encode(), salt.encode(), 100_000).hex()
+        ok = secrets.compare_digest(calc, h)
         if ok:
+            if len(parts) != 3:          # mise à niveau transparente du hachage
+                salt = secrets.token_hex(16)
+                self.db.set_setting("pin_hash", f"pbkdf2-200k${salt}${self._hash(str(pin).strip(), salt)}")
+            self._reset_fails()
             self.unlock_for()
-        return ok
+            return True
+        n = self._fails() + 1
+        self.db.set_setting("pin_fails", str(n))
+        self.db.audit("PIN incorrect", f"Essai n° {n}")
+        if n % ESSAIS_AVANT_BLOCAGE == 0:
+            duree = BLOCAGES[min(n // ESSAIS_AVANT_BLOCAGE, len(BLOCAGES)) - 1]
+            self.db.set_setting("pin_lock_until", str(time.time() + duree))
+            self.db.audit("PIN bloqué", f"{n} erreurs : blocage de {duree // 60} min")
+        return False
 
     def unlock_for(self, seconds=DUREE_DEVERROUILLAGE):
         self._until = time.monotonic() + seconds

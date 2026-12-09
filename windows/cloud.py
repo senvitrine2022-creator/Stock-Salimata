@@ -23,6 +23,7 @@ import urllib.request
 import webbrowser
 
 import config
+import protection
 from stock_db import DATA_DIR, DOCS_DIR, SNAP_FORMAT, StockError
 
 # ----------------------------------------------------------------------------------------------
@@ -77,16 +78,42 @@ def is_configured():
     return bool(cid and sec)
 
 
+SECRETS = ("refresh_token", "access_token")   # chiffrés avec DPAPI dans cloud.json (Windows)
+
+
 def load_state():
     try:
         d = json.loads(CLOUD_FILE.read_text(encoding="utf-8"))
-        return d if isinstance(d, dict) else {}
+        if not isinstance(d, dict):
+            return {}
     except (OSError, ValueError):
         return {}
+    if "secure" in d:
+        try:
+            d.update(json.loads(protection.unprotect(d.pop("secure")) or "{}"))
+        except (OSError, ValueError):
+            config.log.warning("Jetons Google illisibles sur cette session Windows : reconnexion nécessaire.")
+            for k in SECRETS:
+                d.pop(k, None)
+    elif any(d.get(k) for k in SECRETS) and protection.DISPONIBLE:
+        save_state(dict(d))                      # ancien fichier en clair (v1.4) : chiffré dès la première lecture
+    return d
 
 
 def save_state(d):
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    d = dict(d)
+    secret = {k: d.pop(k) for k in SECRETS if k in d}
+    enc = None
+    if secret:
+        try:
+            enc = protection.protect(json.dumps(secret))
+        except OSError:
+            enc = None
+    if enc:
+        d["secure"] = enc
+    else:
+        d.update(secret)                         # hors Windows : en clair (fichier réservé à l'utilisateur)
     tmp = CLOUD_FILE.with_suffix(".tmp")
     tmp.write_text(json.dumps(d, indent=2), encoding="utf-8")
     try:
