@@ -1,26 +1,15 @@
-## StockSalimata 1.4.0
+## StockSalimata 1.5.0 — Sécurité renforcée
 
-**Installation** : téléchargez `StockSalimata_Setup_1.4.0.exe` ci-dessous et lancez-le (pas besoin d'être administrateur).
-Les données des versions précédentes sont reprises automatiquement.
+**Installation** : téléchargez `StockSalimata_Setup_1.5.0.exe` ci-dessous et lancez-le (pas besoin d'être administrateur).
+Vos données, votre code PIN et votre licence sont conservés.
 
-### Nouveautés
-- **Ventes à crédit et clients** : nouvel onglet *Clients* avec la dette de chacun, règlement global réparti sur les factures les plus anciennes, relance WhatsApp en un clic.
-- **Modes de paiement** : Espèces, Wave, Orange Money, Free Money, carte, chèque, virement. Les encaissements sont totalisés par mode.
-- **Fournisseurs** : achats à crédit, dette envers chaque fournisseur, règlements et historique.
-- **Unités et conversion** : unité de vente (kg, litre, pièce…) et unité d'achat (sac de 50 kg, carton de 24…), conversion automatique à l'entrée en stock.
-- **Lecteur de codes-barres (douchette)** : scannez directement dans la facture ; « 3*code » ajoute 3 unités.
-- **Ticket de caisse** 58 mm ou 80 mm, avec impression directe possible.
-- **Rapports** par période (jour, semaine, mois, année ou dates libres) : chiffre d'affaires, remises, TVA, marge estimée, encaissements par mode, crédits, achats, produits les plus vendus, export Excel.
-- **Code PIN du gérant** pour les actions sensibles (suppression, avoir, paramètres, effacement…).
-- **À propos**, vérification automatique des mises à jour, licence (7 jours d'essai puis activation).
-
-### Améliorations
-- La base de données est maintenant dans un dossier local (`%LOCALAPPDATA%\StockSalimata`), à l'abri de OneDrive. Factures, sauvegardes et rapports restent dans `Documents\StockSalimata`.
-- Sauvegarde automatique une fois par jour à la fermeture (30 dernières conservées).
-- Journal d'erreurs (`journal.log`) pour faciliter l'assistance.
-- Affichage net sur les écrans haute résolution ; texte des boutons désactivés lisible.
-
-### Compatibilité
-Synchronisation Google inchangée. L'application mobile doit être à jour (version 1.4 de la PWA) pour conserver les nouvelles informations (unités, codes-barres, fournisseurs).
+### Sécurité
+- **Licence infalsifiable** : les clés d'activation sont désormais des signatures numériques (Ed25519). Le logiciel ne contient plus de quoi fabriquer une clé. Les ordinateurs déjà activés restent activés.
+- **Code PIN protégé contre les essais** : après 5 codes faux, blocage de 1 min, puis 5 min, 15 min et 1 h. Les codes trop simples (1234, 0000…) sont refusés.
+- **Journal d'audit** (Paramètres > Journal d'audit, réservé au gérant) : modifications de prix, suppressions, sorties manuelles de stock, annulations, encaissements, paiements fournisseurs, paramètres, restaurations, essais de PIN… Chaque ligne est chaînée à la précédente : toute retouche ou suppression est détectée. Export CSV/Excel.
+- **Connexion Google chiffrée** : le jeton d'accès est chiffré avec la protection de Windows et ne fonctionne pas s'il est copié sur un autre ordinateur.
+- **Sauvegardes vérifiées** : chaque sauvegarde a une empreinte, contrôlée avant toute restauration (fichier modifié ou abîmé = alerte).
+- **Sauvegarde chiffrée par mot de passe** (.ssbk, AES-256) pour la clé USB ou l'envoi, et **restauration** d'une sauvegarde depuis Paramètres.
+- **Période d'essai** : elle ne peut plus être relancée en effaçant des fichiers ou en reculant la date de l'ordinateur.
 
 Assistance : WhatsApp +221 77 760 65 88 · ya2prod1993@gmail.com

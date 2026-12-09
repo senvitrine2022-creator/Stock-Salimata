@@ -3,7 +3,7 @@ REM ============================================================
 REM  StockSalimata - compilation locale (Windows 10 / 11, 64 bits)
 REM  Prerequis : Python 3.10+ 64 bits (python.org, "Add Python to PATH")
 REM  Facultatif : Inno Setup 6 (jrsoftware.org) pour creer l'installateur
-REM  Placez google_config.json et licence_secret.py dans ce dossier
+REM  Placez google_config.json dans ce dossier (licence_privee.txt n'est PAS necessaire pour compiler)
 REM  (ils ne doivent JAMAIS etre publies sur GitHub).
 REM ============================================================
 cd /d "%~dp0"
@@ -22,7 +22,6 @@ if errorlevel 1 (
   exit /b 1
 )
 if not exist google_config.json echo ATTENTION : google_config.json absent, la connexion Google sera desactivee.
-if not exist licence_secret.py echo ATTENTION : licence_secret.py absent, version SANS licence (developpement).
 if not exist icon.ico python -c "from PIL import Image; Image.open('../icon-512.png').convert('RGBA').save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 set EXTRA=
 if exist google_config.json set EXTRA=--add-data "google_config.json;."

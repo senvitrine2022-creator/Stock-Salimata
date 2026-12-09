@@ -7,7 +7,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 APP_NAME = "StockSalimata"
 EDITEUR = "Ya2 Prod"
 CONTACT = "ya2prod1993@gmail.com  |  WhatsApp +221 77 760 65 88  |  Keur Seydou, Pout"

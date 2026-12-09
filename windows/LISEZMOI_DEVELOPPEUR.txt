@@ -1,4 +1,4 @@
-STOCKSALIMATA 1.4 - NOTES POUR LE DÉVELOPPEUR (Ya2 Prod)
+STOCKSALIMATA 1.5 - NOTES POUR LE DÉVELOPPEUR (Ya2 Prod)
 =========================================================
 
 ORGANISATION DU CODE
@@ -6,8 +6,9 @@ ORGANISATION DU CODE
   config.py           VERSION, dossiers, journal d'erreurs, migration de l'ancienne base
   stock_db.py         données SQLite, synchronisation (fusion), PDF, ticket, rapport Excel
   cloud.py            connexion Google et Google Drive (espace caché appDataFolder)
-  licence.py          essai 7 jours + clé d'activation liée à l'ordinateur
-  securite.py         code PIN du gérant, vérification des mises à jour (GitHub Releases)
+  licence.py          essai 7 jours + clé d'activation SIGNÉE (Ed25519) liée à l'ordinateur
+  securite.py         code PIN du gérant (blocage après 5 erreurs), mises à jour (GitHub Releases)
+  protection.py       chiffrement des jetons Google avec Windows (DPAPI)
   ui/                 interface : un module par onglet (produits, facture, historique,
                       clients, achats=fournisseurs, rapports, parametres, sync=Google, app)
   tests/              tests automatiques (pytest) ; tkstub.py simule tkinter
@@ -15,14 +16,20 @@ ORGANISATION DU CODE
 
 FICHIERS SECRETS (ne JAMAIS les publier sur GitHub, ils sont dans .gitignore)
   google_config.json  {"client_id": "...", "client_secret": "..."}  (client OAuth « Web »)
-  licence_secret.py   SECRET = "..."   (sert à fabriquer et vérifier les clés d'activation)
-  Conservez-les précieusement : si licence_secret.py est perdu ou changé, toutes les clés
-  déjà données deviennent invalides.
+  licence_privee.txt  clé PRIVÉE Ed25519 (64 caractères hexadécimaux) : sert UNIQUEMENT à
+                      fabriquer les clés d'activation, sur VOTRE PC. Elle n'est ni dans le
+                      logiciel, ni sur GitHub, ni dans les secrets GitHub.
+  Conservez-la précieusement (2 copies : PC + clé USB / Drive privé). Si elle est perdue,
+  vous ne pourrez plus créer de clés (il faudrait publier une nouvelle version avec une
+  nouvelle clé publique). Si elle est volée, n'importe qui peut créer des clés.
+  licence_secret.py   ANCIEN secret (v1.3/1.4) : plus utilisé, ni pour compiler ni pour
+                      vérifier. Les PC déjà activés sont listés par empreinte dans
+                      licence.py (ANCIENNES_CLES).
 
 COMPILATION AUTOMATIQUE SUR GITHUB (une seule fois : les secrets)
   1. Dépôt Stock-Salimata > Settings > Secrets and variables > Actions > New repository secret
        GOOGLE_CONFIG_JSON = tout le contenu de google_config.json
-       LICENCE_SECRET     = la valeur entre guillemets dans licence_secret.py
+       (LICENCE_SECRET n'est plus nécessaire depuis la 1.5 : vous pouvez le supprimer)
   2. Le code Windows va dans le dossier windows/ du dépôt, le fichier
      windows-build.yml dans .github/workflows/
   3. Chaque modification du dossier windows/ lance tests + compilation (onglet Actions,
@@ -32,13 +39,26 @@ COMPILATION AUTOMATIQUE SUR GITHUB (une seule fois : les secrets)
      les logiciels déjà installés proposent alors la mise à jour.
 
 COMPILATION SUR VOTRE PC
-  Mettre google_config.json et licence_secret.py dans le dossier, double-cliquer
+  Mettre google_config.json dans le dossier, double-cliquer
   build_exe.bat (Inno Setup 6 facultatif pour l'installateur).
 
 ACTIVER UN CLIENT
   Le client vous envoie son CODE MACHINE (fenêtre d'activation ou Paramètres > À propos).
-  python outils\generateur_cle.py ABCD-1234-EF56   -> donne la clé à lui envoyer.
+  Placer licence_privee.txt à côté de outils\generateur_cle.py, puis :
+  python outils\generateur_cle.py ABCD-1234-EF56   -> donne la clé (environ 120 caractères)
+  à lui envoyer par WhatsApp ; il la copie-colle en entier dans la fenêtre d'activation.
   Un client qui passe de la 1.3 à la 1.4 a 7 jours d'essai à partir de la mise à jour.
+  Un PC activé avec une ANCIENNE clé courte reste activé seulement s'il figure dans
+  ANCIENNES_CLES (licence.py) ; sinon, lui envoyer une nouvelle clé signée.
+
+JOURNAL D'AUDIT
+  Table « audit » de stock.db + témoin stock.db.audit (même dossier). Chaque ligne contient
+  l'empreinte de la précédente : Paramètres > Journal d'audit > Vérifier l'intégrité.
+  Le journal n'est ni synchronisé, ni effacé par « Effacer toutes les données ».
+
+SAUVEGARDES
+  Chaque sauvegarde .db a un fichier .sha256 (vérifié avant restauration).
+  Les sauvegardes .ssbk sont chiffrées (AES-256-GCM, clé dérivée du mot de passe par scrypt).
 
 CODE PIN OUBLIÉ
   Le PIN est propre à l'ordinateur. Pour l'effacer : fermer le logiciel, puis avec
