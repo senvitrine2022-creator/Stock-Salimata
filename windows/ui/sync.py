@@ -86,6 +86,7 @@ class SyncMixin:
         if messagebox.askyesno("Compte Google", "Se déconnecter de Google ?\n\nVos données restent sur cet appareil et sur votre Google Drive "
                                "(espace caché du logiciel). La synchronisation s'arrête sur cet appareil.", parent=self):
             cloud.sign_out()
+            self.db.audit("Compte Google déconnecté")
             self.maj_google()
 
     def sync_manuel(self):

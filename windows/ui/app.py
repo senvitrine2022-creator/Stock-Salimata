@@ -160,7 +160,7 @@ class App(ProduitsMixin, FactureMixin, HistoriqueMixin, ClientsMixin, AchatsMixi
             return self.a_propos()
         intro = (f"{licence.label(st)}.\n\nPour activer StockSalimata, envoyez ce CODE MACHINE à Ya2 Prod "
                  f"(WhatsApp +221 77 760 65 88 ou ya2prod1993@gmail.com) :\n\n        {st['machine']}\n\n"
-                 "Vous recevrez une clé d'activation à saisir ci-dessous."
+                 "Vous recevrez une clé d'activation : copiez-la EN ENTIER et collez-la ci-dessous (Ctrl+V)."
                  + ("\n\nEn attendant, le logiciel reste consultable (lecture seule)." if st["state"] == "expired" else ""))
         self.clipboard_clear()
         self.clipboard_append(st["machine"])
@@ -169,6 +169,7 @@ class App(ProduitsMixin, FactureMixin, HistoriqueMixin, ClientsMixin, AchatsMixi
         if not r or not r["cle"]:
             return
         if licence.activate(r["cle"]):
+            self.db.audit("Licence activée", f"Code machine {st['machine']}")
             self.licence = licence.status(self.db)
             self.maj_licence()
             messagebox.showinfo("Activation", "Merci ! StockSalimata est activé définitivement sur cet ordinateur.", parent=self)
@@ -179,18 +180,26 @@ class App(ProduitsMixin, FactureMixin, HistoriqueMixin, ClientsMixin, AchatsMixi
     def demander_pin(self, action=""):
         if self.pin.unlocked():
             return True
-        for essai in range(3):
+        while True:
+            bloque = self.pin.locked_for()
+            if bloque:
+                self.erreur(str(securite.PinBloque(bloque)) + "\nChaque essai est enregistré dans le journal d'audit.")
+                return False
             r = Form(self, "Code PIN du gérant", [("pin", "Code PIN", "", None, "password")], ok="Déverrouiller",
                      intro=f"Action protégée{' : ' + action if action else ''}.\nSaisissez le code PIN du gérant.").result
             if not r:
                 return False
-            if self.pin.check(r["pin"]):
-                return True
+            try:
+                if self.pin.check(r["pin"]):
+                    return True
+            except securite.PinBloque as e:
+                self.erreur(str(e))
+                return False
             config.log.warning("Code PIN incorrect (%s)", action)
-            if essai < 2:
-                messagebox.showwarning("Code PIN", "Code incorrect.", parent=self)
-        self.erreur("Code PIN incorrect. Action annulée.")
-        return False
+            restants = securite.ESSAIS_AVANT_BLOCAGE - self.pin._fails() % securite.ESSAIS_AVANT_BLOCAGE
+            if self.pin.locked_for():
+                continue
+            messagebox.showwarning("Code PIN", f"Code incorrect. Encore {restants} essai(s) avant blocage temporaire.", parent=self)
 
     # ------------------------------------------------------------ À propos et mises à jour
     def a_propos(self):
