@@ -3,7 +3,7 @@
 # - à chaque étiquette v* (ex. v1.4.0) : en plus, publication d'une « Release » (utilisée par la vérification des mises à jour)
 # Secrets à créer (Settings > Secrets and variables > Actions) :
 #   GOOGLE_CONFIG_JSON : contenu complet de google_config.json  {"client_id": "...", "client_secret": "..."}
-#   LICENCE_SECRET     : la valeur SECRET de licence_secret.py
+#   (depuis la 1.5, la licence utilise une clé publique Ed25519 écrite dans licence.py : plus de LICENCE_SECRET)
 name: Windows build
 
 on:
@@ -39,13 +39,10 @@ jobs:
       - name: Fichiers secrets (jamais dans le dépôt)
         env:
           GOOGLE_CONFIG_JSON: ${{ secrets.GOOGLE_CONFIG_JSON }}
-          LICENCE_SECRET: ${{ secrets.LICENCE_SECRET }}
         run: |
           if (-not $env:GOOGLE_CONFIG_JSON) { Write-Error "Secret GOOGLE_CONFIG_JSON manquant"; exit 1 }
-          if (-not $env:LICENCE_SECRET) { Write-Error "Secret LICENCE_SECRET manquant"; exit 1 }
           Set-Content -Path google_config.json -Value $env:GOOGLE_CONFIG_JSON -Encoding utf8NoBOM
-          Set-Content -Path licence_secret.py -Value ('SECRET = "' + $env:LICENCE_SECRET.Trim() + '"') -Encoding utf8NoBOM
-          python -c "import json,cloud; c=json.load(open('google_config.json',encoding='utf-8')); assert c['client_id'] and c['client_secret']; import licence; assert licence.SECRET; print('Secrets OK')"
+          python -c "import json,cloud; c=json.load(open('google_config.json',encoding='utf-8')); assert c['client_id'] and c['client_secret']; import licence; assert len(licence.PUBLIC_KEY) == 64; print('Secrets OK')"
 
       - name: Version
         id: v
@@ -60,7 +57,7 @@ jobs:
         run: python -c "from PIL import Image; Image.open('../icon-512.png').convert('RGBA').save('icon.ico', sizes=[(16,16),(24,24),(32,32),(48,48),(64,64),(128,128),(256,256)])"
 
       - name: PyInstaller
-        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name StockSalimata --icon icon.ico --add-data "icon.ico;." --add-data "google_config.json;." salimata_stock.py
+        run: python -m PyInstaller --noconfirm --clean --onedir --windowed --name StockSalimata --icon icon.ico --add-data "icon.ico;." --add-data "google_config.json;." --exclude-module licence_secret salimata_stock.py
 
       - name: Installateur (Inno Setup)
         run: |
@@ -71,7 +68,7 @@ jobs:
 
       - name: Nettoyage des secrets
         if: always()
-        run: Remove-Item -ErrorAction SilentlyContinue google_config.json, licence_secret.py
+        run: Remove-Item -ErrorAction SilentlyContinue google_config.json
 
       - uses: actions/upload-artifact@v4
         with:
