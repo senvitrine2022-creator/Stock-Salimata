@@ -108,7 +108,7 @@ def test_achat_fournisseur_en_sacs(app):
 
 
 def test_pin_protege_suppression(app):
-    remplir([{"p1": "1234", "p2": "1234"}])
+    remplir([{"p1": "2468", "p2": "2468"}])
     app.changer_pin()
     assert app.pin.is_set()
     app.pin.lock()
@@ -116,7 +116,7 @@ def test_pin_protege_suppression(app):
     remplir([{"pin": "0000"}, {"pin": "1111"}, {"pin": "2222"}])
     app.supprimer_produit()
     assert app.db.product("SAV") is not None
-    remplir([{"pin": "1234"}])
+    remplir([{"pin": "2468"}])
     tkstub.ANSWERS["askyesno"] = True
     app.supprimer_produit()       # produit avec seulement un stock initial : supprimable
     assert app.db.product("SAV") is None
@@ -142,3 +142,37 @@ def test_rapport_et_export(app, tmp_path):
     tkstub.ANSWERS["askyesno"] = False
     app.exporter_rapport()
     assert not erreurs()
+
+
+def test_v15_pin_bloque_journal_et_sauvegardes(app, tmp_path, monkeypatch):
+    import securite
+    import ui.parametres as P
+    remplir([{"p1": "2468", "p2": "2468"}])
+    app.changer_pin()
+    app.pin.lock()
+    remplir([{"pin": "0000"}] * 5 + [{"pin": "2468"}])
+    app.journal_audit()                         # 5 erreurs : bloqué, même avec le bon code ensuite
+    assert app.pin.locked_for() > 0 and not app.pin.unlocked()
+    plus_tard = securite.time.time() + 4000
+    monkeypatch.setattr(securite.time, "time", lambda: plus_tard)
+    remplir([{"pin": "2468"}])
+    w = app.journal_audit()
+    assert w is not None and len(app.t_audit.rows) >= 7 and app._verifier_audit()
+    actions = [r["action"] for r in app.db.audit_rows()]
+    assert "Code PIN modifié" in actions and actions.count("PIN incorrect") == 5
+    # sauvegarde chiffrée puis restauration (mot de passe demandé)
+    f = str(tmp_path / "u.ssbk")
+    monkeypatch.setattr(P.filedialog, "asksaveasfilename", lambda **kw: f)
+    remplir([{"p1": "secret1", "p2": "secret1"}])
+    app.sauvegarde_chiffree()
+    assert os.path.exists(f)
+    app.db.add_product("NEUF", "Nouveau", "", 1, 2, 3)
+    monkeypatch.setattr(P.filedialog, "askopenfilename", lambda **kw: f)
+    tkstub.ANSWERS["askyesno"] = True
+    remplir([{"p": "secret1"}])
+    app.restaurer_sauvegarde()
+    assert app.db.product("NEUF") is None
+    exp = str(tmp_path / "j.csv")
+    monkeypatch.setattr(P.filedialog, "asksaveasfilename", lambda **kw: exp)
+    app.exporter_audit()
+    assert "Sauvegarde restaurée" in open(exp, encoding="utf-8-sig").read()
