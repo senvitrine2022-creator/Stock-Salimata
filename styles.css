@@ -43,3 +43,10 @@ button.card{width:100%;text-align:left;font:inherit;color:inherit;display:flex;j
 #printArea{display:none}
 @media print{body.printing #app,body.printing .overlay,body.printing .toast{display:none!important}body.printing #printArea{display:block}body.printing{background:#fff;color:#000}
  body.printing .doc{font-size:12pt}@page{margin:14mm}}
+/* ---- 1.5 ---- */
+.tile.teal{background:#0e8a7e}.tile.brown{background:#8a5a2b}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0 8px;-webkit-overflow-scrolling:touch}
+.chips button{flex:0 0 auto;border:1px solid #c9d3cf;background:#fff;border-radius:18px;padding:7px 12px;font-weight:600;font-size:.85rem;color:#33413c}
+.chips button.on{background:var(--g2);border-color:var(--g2);color:#fff}
+.banner{border-radius:12px;padding:12px 14px;font-weight:700;margin:6px 0 10px}.banner.ok{background:#e3f4ea;color:#11643a}.banner.bad{background:#fde5e3;color:#a32016}
+.card.warn{border-left:4px solid var(--rd)}
